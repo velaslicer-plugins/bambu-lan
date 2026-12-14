@@ -2,8 +2,6 @@
 
 A plugin for [Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER). Bambu Lab printers on your local network, read-only: find them, connect with the access code, see temperatures, progress and AMS. Uses Bambu Lab's own network plug-in, downloaded from Bambu Lab when needed.
 
-The release packages of Vela Slicer.NET already include this plugin. Use this repository for a newer version, or to put the plugin back after removing it.
-
 ## Install
 
 1. Download `bambu-lan-<version>.zip` from this repository's **Releases** (right-hand side of the page).
@@ -27,8 +25,6 @@ Parts of this plugin are ported from OrcaSlicer; it is licensed under the GNU AG
 # Bambu 局域网连接
 
 [Vela Slicer.NET](https://github.com/blivenwei/VELA-SLICER) 的插件。局域网里的拓竹打印机（只读）：扫描发现、用访问码连接、查看温度、进度和 AMS。使用拓竹自己的网络插件，需要时从拓竹下载。
-
-Vela Slicer.NET 的安装包和绿色包已经带了这个插件。想换新版本、或者删掉后装回来时才需要这个仓库。
 
 ## 安装
 
