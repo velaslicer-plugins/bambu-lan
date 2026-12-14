@@ -1,0 +1,39 @@
+{
+  "id": "bambu-lan",
+  "name": "@name",
+  "version": "1.0.1",
+  "api": 1,
+  "author": "Vela Slicer.NET",
+  "license": "AGPL-3.0",
+  "description": "@description",
+  "strings": {
+    "zh_CN": "i18n/zh_CN.json",
+    "zh_TW": "i18n/zh_TW.json",
+    "en": "i18n/en.json"
+  },
+  "entry": "main.py",
+  "declares": {
+    "network": [
+      "api.bambulab.com",
+      "public-cdn.bblmw.com"
+    ]
+  },
+  "components": [
+    {
+      "type": "printer-agent",
+      "id": "bambu-lan",
+      "name": "@agent_name",
+      "description": "@agent_description",
+      "section": "@section",
+      "capabilities": [
+        "lan-discovery",
+        "status",
+        "credential"
+      ],
+      "credential": {
+        "label": "@code_label",
+        "hint": "@code_hint"
+      }
+    }
+  ]
+}
