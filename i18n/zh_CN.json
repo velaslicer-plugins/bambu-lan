@@ -18,7 +18,7 @@
   "unusable": "{0}：版本 {1} 不能使用。",
   "download_button": "下载 Bambu 网络插件…",
   "downloading": "正在下载 Bambu 网络插件…",
-  "download_consent": "将从拓竹（Bambu Lab）服务器下载其网络插件（{0} 系列，与 OrcaSlicer 2.5 使用的相同，约 50 MB），保存到本插件的数据文件夹。该插件是拓竹的闭源软件，连接局域网里的 Bambu 打印机需要它。继续吗？",
+  "download_consent": "将从拓竹（Bambu Lab）服务器下载其网络插件（{0} 系列，与 OrcaSlicer 2.5 使用的相同，约 50–85 MB），保存到本插件的数据文件夹。该插件是拓竹的闭源软件，连接局域网里的 Bambu 打印机需要它。继续吗？",
   "download_yes": "下载",
   "download_failed": "插件下载失败：{0}",
   "cannot_start": "Bambu 网络插件无法启动。",

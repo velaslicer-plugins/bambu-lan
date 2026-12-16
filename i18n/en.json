@@ -18,7 +18,7 @@
   "unusable": "{0}: version {1} cannot be used.",
   "download_button": "Download the Bambu network plug-in…",
   "downloading": "Downloading the Bambu network plug-in…",
-  "download_consent": "This downloads Bambu Lab's network plug-in (series {0}, the one OrcaSlicer 2.5 uses, about 50 MB) from Bambu Lab's server into this plugin's data folder. The plug-in is closed-source software by Bambu Lab; it is needed to talk to Bambu printers on your network. Continue?",
+  "download_consent": "This downloads Bambu Lab's network plug-in (series {0}, the one OrcaSlicer 2.5 uses, 50–85 MB) from Bambu Lab's server into this plugin's data folder. The plug-in is closed-source software by Bambu Lab; it is needed to talk to Bambu printers on your network. Continue?",
   "download_yes": "Download",
   "download_failed": "The plug-in download failed: {0}",
   "cannot_start": "The Bambu network plug-in could not be started.",

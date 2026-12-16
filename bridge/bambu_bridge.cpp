@@ -1,11 +1,15 @@
 // bambu-bridge: a small separate process that loads Bambu Lab's closed network plug-in
-// (bambu_networking.dll) and exposes a LAN-only, read-only subset of it to the app as
+// (bambu_networking.dll on Windows, libbambu_networking.dylib on macOS) and exposes a LAN-only, read-only subset of it to the app as
 // JSON lines over stdin/stdout. Design: Book/20-设计/D-DEV-001 (engine repo), section 11.
 //
 // Why a separate process: the plug-in exports take std::string / std::map / std::function by
 // value (MSVC C++ ABI, see OrcaSlicer src/slic3r/Utils/BBLNetworkPlugin.hpp), which C# cannot
-// call. This file is built with MSVC /MD (release CRT) like OrcaSlicer, so the std types match.
-// A plug-in crash only ends this process.
+// call. This file is built with MSVC /MD (release CRT) like OrcaSlicer on Windows, and with Apple
+// clang + libc++ on macOS (the plug-in's dylib links /usr/lib/libc++.1.dylib), so the std types
+// match. A plug-in crash only ends this process.
+//
+// macOS: the library is opened with dlopen(RTLD_LAZY) and its exports found with dlsym, as
+// OrcaSlicer does (BBLNetworkPlugin.cpp:165, :375). Built by build-bambu-bridge.sh.
 //
 // Scope (owner 2026-11-22): LAN only, phase 1 read-only. No cloud login, binding, cloud
 // headers, country code, upload or print. The only messages this process ever publishes to a
@@ -18,13 +22,18 @@
 // The access code is only ever read from stdin; it is never echoed, logged or put on the
 // command line.
 //
-// CLI: bambu-bridge.exe --probe <path to bambu_networking*.dll>
+// CLI: bambu-bridge[.exe] --probe <path to bambu_networking*.dll | libbambu_networking*.dylib>
 //   loads the library and calls only bambu_network_get_version, prints one JSON line, exits.
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
+#else
+#include <dlfcn.h>
+#include <csignal>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -79,7 +88,12 @@ typedef int (*func_track_enable)(void* agent, bool enable);
 
 // ---- version -> ABI table (OrcaSlicer v2.5.0 bambu_networking.hpp:412-492, AppConfig.hpp:62-66) ----
 enum class Abi { Unsupported, Legacy, V0203, Current };
-const char* const kLegacyVersion = "01.10.01.09"; // Windows value of BAMBU_NETWORK_AGENT_VERSION_LEGACY
+// BAMBU_NETWORK_AGENT_VERSION_LEGACY differs per platform (OrcaSlicer v2.5.0 AppConfig.hpp:62-66).
+#ifdef _WIN32
+const char* const kLegacyVersion = "01.10.01.09";
+#else
+const char* const kLegacyVersion = "01.10.01.01";
+#endif
 
 const char* abi_name(Abi a) {
     switch (a) {
@@ -206,6 +220,7 @@ bool parse_flat_json(const std::string& s, std::map<std::string, std::string>& o
     }
 }
 
+#ifdef _WIN32
 std::wstring widen(const std::string& u8) {
     if (u8.empty()) return std::wstring();
     int n = MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), nullptr, 0);
@@ -213,6 +228,7 @@ std::wstring widen(const std::string& u8) {
     MultiByteToWideChar(CP_UTF8, 0, u8.data(), static_cast<int>(u8.size()), w.data(), n);
     return w;
 }
+#endif
 
 // ---- output ----
 std::mutex g_out_mutex;
@@ -231,24 +247,50 @@ void reply_error(const std::string& id, const std::string& code, const std::stri
 }
 
 // ---- library loading ----
+#ifdef _WIN32
+typedef HMODULE LibHandle;
 // Dependencies (live555, agora ...) are resolved from the plug-in's own folder only:
 // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR puts the DLL's folder first; nothing is copied anywhere.
-HMODULE load_plugin(const std::string& path, DWORD& err) {
+// On failure err is the Win32 error code.
+LibHandle load_plugin(const std::string& path, std::string& err) {
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
     HMODULE h = LoadLibraryExW(widen(path).c_str(), nullptr,
                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-    err = h ? 0 : GetLastError();
+    err = h ? std::string() : std::to_string(GetLastError());
     return h;
 }
 
-template <typename T> T fn(HMODULE h, const char* name) { return reinterpret_cast<T>(GetProcAddress(h, name)); }
+template <typename T> T fn(LibHandle h, const char* name) { return reinterpret_cast<T>(GetProcAddress(h, name)); }
+
+// The probe's error field: {"win32":<code>} as before.
+std::string load_error_field(const std::string& err) { return ",\"win32\":" + (err.empty() ? std::string("0") : err); }
+#else
+typedef void* LibHandle;
+// As OrcaSlicer on macOS (BBLNetworkPlugin.cpp:165): dlopen with RTLD_LAZY. The 02.08.04 macOS
+// library links only system libraries and frameworks (otool -L), so no search path is set.
+// On failure err is dlerror()'s text.
+LibHandle load_plugin(const std::string& path, std::string& err) {
+    void* h = dlopen(path.c_str(), RTLD_LAZY);
+    if (h) {
+        err.clear();
+    } else {
+        const char* e = dlerror();
+        err = e ? e : "unknown dlopen error";
+    }
+    return h;
+}
+
+template <typename T> T fn(LibHandle h, const char* name) { return reinterpret_cast<T>(dlsym(h, name)); }
+
+std::string load_error_field(const std::string& err) { return ",\"dlerror\":\"" + json_escape(err) + "\""; }
+#endif
 
 // Probe: get_version only. No agent is created, no other export is called.
 std::string probe_json(const std::string& path) {
-    DWORD err = 0;
-    HMODULE h = load_plugin(path, err);
+    std::string err;
+    LibHandle h = load_plugin(path, err);
     if (!h)
-        return std::string("{\"ok\":false,\"error\":\"load_failed\",\"win32\":") + std::to_string(err) + "}";
+        return std::string("{\"ok\":false,\"error\":\"load_failed\"") + load_error_field(err) + "}";
     auto get_version = fn<func_get_version>(h, "bambu_network_get_version");
     const bool has_consistent = fn<func_check_debug_consistent>(h, "bambu_network_check_debug_consistent") != nullptr;
     const bool has_connect = fn<func_connect_printer>(h, "bambu_network_connect_printer") != nullptr;
@@ -285,7 +327,7 @@ void queue_worker() {
 }
 
 struct Plugin {
-    HMODULE module = nullptr;
+    LibHandle module = nullptr;
     void* agent = nullptr;
     Abi abi = Abi::Unsupported;
     std::string version;
@@ -334,9 +376,9 @@ int request_version(const std::string& dev) {
 
 void cmd_init(const std::string& id, std::map<std::string, std::string>& a) {
     if (g.agent) { reply_error(id, "already_initialised"); return; }
-    DWORD err = 0;
-    HMODULE h = load_plugin(a["plugin"], err);
-    if (!h) { reply_error(id, "load_failed", std::to_string(err)); return; }
+    std::string err;
+    LibHandle h = load_plugin(a["plugin"], err);
+    if (!h) { reply_error(id, "load_failed", err); return; }
     auto get_version = fn<func_get_version>(h, "bambu_network_get_version");
     if (!get_version) { reply_error(id, "no_get_version"); return; }
     // OrcaSlicer checks debug/release consistency before trusting the version (BBLNetworkPlugin.cpp:262-282).
@@ -488,10 +530,11 @@ void handle(const std::string& line) {
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--probe") {
+        std::string path = argv[2];
+#ifdef _WIN32
         // argv is ANSI; re-read the wide command line for non-ASCII paths.
         int wargc = 0;
         LPWSTR* wargv = CommandLineToArgvW(GetCommandLineW(), &wargc);
-        std::string path = argv[2];
         if (wargv && wargc == 3) {
             int n = WideCharToMultiByte(CP_UTF8, 0, wargv[2], -1, nullptr, 0, nullptr, nullptr);
             std::string u8(n > 0 ? n - 1 : 0, '\0');
@@ -499,13 +542,18 @@ int main(int argc, char** argv) {
             path = u8;
         }
         if (wargv) LocalFree(wargv);
+#endif
         emit(probe_json(path));
         return 0;
     }
     if (argc != 1) {
-        fprintf(stderr, "usage: bambu-bridge.exe [--probe <bambu_networking.dll>]\n");
+        fprintf(stderr, "usage: bambu-bridge [--probe <network plug-in library>]\n");
         return 2;
     }
+#ifndef _WIN32
+    // When the app goes away mid-write, end through stdin EOF instead of SIGPIPE.
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     std::thread worker(queue_worker);
     emit("{\"event\":\"ready\",\"protocol\":1}");
     std::string line;

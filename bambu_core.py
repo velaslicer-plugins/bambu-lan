@@ -4,20 +4,31 @@ Ported from OrcaSlicer 2.5.0: the plug-in series table and locator (bambu_networ
 download exactly as Orca (GUI_App.cpp get_plugin_url / download_plugin / install_plugin), the SSDP message
 (DevManager.cpp on_machine_alive) and the status merge of P1 deltas (MachineObject::parse_json). The bridge process is
 bridge/bambu_bridge.cpp (JSON lines on stdin / stdout).
+
+Platforms: Windows (win-x64) and macOS (macos-arm64). The per-platform names follow OrcaSlicer 2.5.0: the library is
+bambu_networking_<series>.dll / libbambu_networking_<series>.dylib (BBLNetworkPlugin.cpp:113-118, 135-139), the data folder
+is %APPDATA% / ~/Library/Application Support, the download asks with X-BBL-OS-Type windows / macos (GUI_App.cpp:1456-1464).
 """
 
 import hashlib
 import json
 import os
+import stat
 import subprocess
+import sys
 import threading
 import time
 import zipfile
 
+WINDOWS, MACOS = "windows", "macos"
+PLATFORM = MACOS if sys.platform == "darwin" else WINDOWS
+
 LIBRARY_NAME = "bambu_networking"
 LATEST_SERIES = "02.08.04"          # the series OrcaSlicer 2.5.0 installs (is_latest row)
 V0203_SERIES = "02.03.00"
-LEGACY_VERSION = "01.10.01.09"      # Windows value of BAMBU_NETWORK_AGENT_VERSION_LEGACY; exact match only
+# BAMBU_NETWORK_AGENT_VERSION_LEGACY (upstream AppConfig.hpp:62-66, per platform); exact match only.
+LEGACY_VERSIONS = {WINDOWS: "01.10.01.09", MACOS: "01.10.01.01"}
+LEGACY_VERSION = LEGACY_VERSIONS[PLATFORM]
 
 CURRENT, V0203, LEGACY, UNSUPPORTED = "Current", "V0203", "Legacy", "Unsupported"
 
@@ -57,9 +68,52 @@ def abi_for(version):
     return {LATEST_SERIES: CURRENT, V0203_SERIES: V0203}.get(series(version), UNSUPPORTED)
 
 
-def versioned_file_name(series_name):
-    """The name upstream gives the installed library: bambu_networking_<series>.dll."""
-    return LIBRARY_NAME + "_" + series_name + ".dll"
+def _lib_prefix(plat):
+    return ("lib" if plat == MACOS else "") + LIBRARY_NAME
+
+
+def _lib_ext(plat):
+    return ".dylib" if plat == MACOS else ".dll"
+
+
+def versioned_file_name(series_name, plat=PLATFORM):
+    """The name upstream gives the installed library: bambu_networking_<series>.dll / libbambu_networking_<series>.dylib."""
+    return _lib_prefix(plat) + "_" + series_name + _lib_ext(plat)
+
+
+def bare_file_name(plat=PLATFORM):
+    """The library's name in Bambu's zip and in Bambu Studio's folder: bambu_networking.dll / libbambu_networking.dylib."""
+    return _lib_prefix(plat) + _lib_ext(plat)
+
+
+def default_appdata(plat=PLATFORM):
+    """The folder holding OrcaSlicer's and Bambu Studio's data folders (their data_dir() parent)."""
+    if plat == MACOS:
+        return os.path.join(os.path.expanduser("~"), "Library", "Application Support")
+    return os.environ.get("APPDATA", "")
+
+
+def download_os_type(plat=PLATFORM):
+    """X-BBL-OS-Type of the download requests (upstream GUI_App.cpp:1456-1464; win-x64 only, so never windows_arm)."""
+    return MACOS if plat == MACOS else WINDOWS
+
+
+def bridge_file_name(plat=PLATFORM):
+    return "bambu-bridge" if plat == MACOS else "bambu-bridge.exe"
+
+
+def ensure_executable(path):
+    """Zip extraction can lose the execute bit (POSIX only): set u+x / g+x / o+x again when it is missing. True when the file
+    can be executed afterwards."""
+    if os.name == "nt":
+        return os.path.isfile(path)
+    try:
+        if not os.access(path, os.X_OK):
+            mode = os.stat(path).st_mode
+            os.chmod(path, mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    except OSError:
+        return False
+    return os.access(path, os.X_OK)
 
 
 # ---------------------------------------------------------------- locator
@@ -89,7 +143,7 @@ def _find_string(node, key):
     return None
 
 
-def candidates(appdata, own_folder):
+def candidates(appdata, own_folder, plat=PLATFORM):
     """Plug-in copies in this order: OrcaSlicer's own install (the configured series first), our download,
     Bambu Studio's (usable only when its get_version is a supported series). Other apps' folders are only read."""
     found = []
@@ -97,21 +151,21 @@ def candidates(appdata, own_folder):
     if appdata and os.path.isdir(orca):
         configured = read_orca_configured_version(os.path.join(appdata, "OrcaSlicer", "OrcaSlicer.conf"))
         files = []
-        prefix = LIBRARY_NAME + "_"
+        prefix, ext = _lib_prefix(plat) + "_", _lib_ext(plat)
         for name in os.listdir(orca):
-            if not (name.lower().startswith(prefix) and name.lower().endswith(".dll")):
+            if not (name.lower().startswith(prefix.lower()) and name.lower().endswith(ext)):
                 continue
-            version = name[len(prefix):-4]
+            version = name[len(prefix):-len(ext)]
             if abi_for(version) != UNSUPPORTED:
                 files.append((os.path.join(orca, name), version))
         files.sort(key=lambda f: f[1], reverse=True)
         files.sort(key=lambda f: series(f[1]) == LATEST_SERIES, reverse=True)
         files.sort(key=lambda f: configured is not None and series(f[1]) == series(configured), reverse=True)
         found.extend((ORCA, path) for path, _ in files)
-    own = os.path.join(own_folder, versioned_file_name(LATEST_SERIES))
+    own = os.path.join(own_folder, versioned_file_name(LATEST_SERIES, plat))
     if os.path.isfile(own):
         found.append((OWN, own))
-    studio = os.path.join(appdata or "", "BambuStudio", "plugins", LIBRARY_NAME + ".dll")
+    studio = os.path.join(appdata or "", "BambuStudio", "plugins", bare_file_name(plat))
     if appdata and os.path.isfile(studio):
         found.append((STUDIO, studio))
     return found
@@ -176,16 +230,31 @@ class PluginError(Exception):
         self.detail = detail
 
 
-def extract_flat_dlls(zip_path, target):
-    """Extracts only flat *.dll entries (the zip holds bambu_networking.dll, BambuSource.dll and their libraries)."""
+def _skipped_framework_entry(name):
+    """macOS zip: entries inside a top-level <Name>.framework/ folder (Agora frameworks of the camera library BambuSource).
+    The LAN bridge never loads them (libbambu_networking.dylib links only system libraries), so they are not extracted."""
+    head, sep, _ = name.partition("/")
+    return bool(sep) and head.endswith(".framework") and "\\" not in name and ".." not in name and not name.startswith("/")
+
+
+def extract_flat_libraries(zip_path, target, plat=PLATFORM):
+    """Extracts only flat library entries: *.dll (Windows zip: bambu_networking.dll, BambuSource.dll and their libraries) or
+    *.dylib (macOS zip: libbambu_networking.dylib, libBambuSource.dylib, liblive555.dylib; its *.framework folders are
+    skipped). Anything else, or a symbolic link, is refused."""
+    ext = _lib_ext(plat)
+    bare = bare_file_name(plat)
     has_library = False
     with zipfile.ZipFile(zip_path) as z:
         for entry in z.infolist():
             name = entry.filename
+            if plat == MACOS and _skipped_framework_entry(name):
+                continue
             if name.endswith("/"):
                 continue
-            if "/" in name or "\\" in name or ".." in name or not name.lower().endswith(".dll"):
+            if "/" in name or "\\" in name or ".." in name or not name.lower().endswith(ext):
                 raise PluginError("protocol", "Unexpected entry in the plug-in package: " + name)
+            if stat.S_ISLNK(entry.external_attr >> 16):
+                raise PluginError("protocol", "Unexpected link in the plug-in package: " + name)
             path = os.path.join(target, name)
             if os.path.exists(path):
                 raise PluginError("protocol", "The plug-in package holds " + name + " twice.")
@@ -195,10 +264,10 @@ def extract_flat_dlls(zip_path, target):
                     if not chunk:
                         break
                     dst.write(chunk)
-            if name.lower() == (LIBRARY_NAME + ".dll").lower():
+            if name.lower() == bare.lower():
                 has_library = True
     if not has_library:
-        raise PluginError("protocol", "The plug-in package has no " + LIBRARY_NAME + ".dll.")
+        raise PluginError("protocol", "The plug-in package has no " + bare + ".")
 
 
 def sha256_of(path):
@@ -209,9 +278,10 @@ def sha256_of(path):
     return digest.hexdigest()
 
 
-def install_download(zip_path, url, own_folder, probe_version):
-    """Install step of a downloaded zip: extract the flat DLLs into a staging folder, name the library
-    bambu_networking_02.08.04.dll, probe it (get_version only) and only then replace the earlier copy. Returns the library."""
+def install_download(zip_path, url, own_folder, probe_version, plat=PLATFORM):
+    """Install step of a downloaded zip: extract the flat libraries into a staging folder, name the library
+    bambu_networking_02.08.04.dll / libbambu_networking_02.08.04.dylib, probe it (get_version only) and only then replace the
+    earlier copy. Returns the library."""
     import shutil
     staging = own_folder + ".staging"
     try:
@@ -219,9 +289,9 @@ def install_download(zip_path, url, own_folder, probe_version):
         if os.path.isdir(staging):
             shutil.rmtree(staging)
         os.makedirs(staging)
-        extract_flat_dlls(zip_path, staging)
-        library = os.path.join(staging, versioned_file_name(LATEST_SERIES))
-        os.replace(os.path.join(staging, LIBRARY_NAME + ".dll"), library)
+        extract_flat_libraries(zip_path, staging, plat)
+        library = os.path.join(staging, versioned_file_name(LATEST_SERIES, plat))
+        os.replace(os.path.join(staging, bare_file_name(plat)), library)
         version, error = probe_version(library)
         if error is not None:
             raise PluginError("io", "The downloaded plug-in does not load: " + error)
@@ -234,7 +304,7 @@ def install_download(zip_path, url, own_folder, probe_version):
         if os.path.isdir(own_folder):
             shutil.rmtree(own_folder)
         os.replace(staging, own_folder)
-        return os.path.join(own_folder, versioned_file_name(LATEST_SERIES))
+        return os.path.join(own_folder, versioned_file_name(LATEST_SERIES, plat))
     except zipfile.BadZipFile as ex:
         raise PluginError("io", "Not a valid zip file: %s" % ex)
     except OSError as ex:
@@ -417,7 +487,7 @@ def _slot(label, tray, active):
 
 
 def parse_probe(output):
-    """(version, error) of `bambu-bridge.exe --probe <library>` (its last line)."""
+    """(version, error) of `bambu-bridge[.exe] --probe <library>` (its last line)."""
     lines = [l.strip() for l in (output or "").split("\n") if l.strip()]
     if not lines:
         return None, "The bridge printed no probe result."
@@ -428,8 +498,10 @@ def parse_probe(output):
     if not isinstance(probe, dict):
         return None, "Unreadable probe result."
     if probe.get("ok") is not True:
-        win32 = (", Windows error %s" % probe["win32"]) if "win32" in probe else ""
-        return None, "The plug-in did not load (%s%s)." % (probe.get("error"), win32)
+        why = (", Windows error %s" % probe["win32"]) if "win32" in probe else ""
+        if isinstance(probe.get("dlerror"), str) and probe["dlerror"]:
+            why = ", " + probe["dlerror"]
+        return None, "The plug-in did not load (%s%s)." % (probe.get("error"), why)
     version = probe.get("version")
     return (version, None) if isinstance(version, str) and version else (None, "The plug-in reported no version.")
 

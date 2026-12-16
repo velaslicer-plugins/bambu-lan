@@ -1,7 +1,11 @@
 {
   "id": "bambu-lan",
   "name": "@name",
-  "version": "1.0.1",
+  "version": "1.0.2",
+  "platforms": [
+    "win-x64",
+    "macos-arm64"
+  ],
   "api": 1,
   "author": "Vela Slicer.NET",
   "license": "AGPL-3.0",

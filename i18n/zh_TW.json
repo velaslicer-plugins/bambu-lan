@@ -18,7 +18,7 @@
   "unusable": "{0}：版本 {1} 不能使用。",
   "download_button": "下載 Bambu 網路外掛…",
   "downloading": "正在下載 Bambu 網路外掛…",
-  "download_consent": "將從拓竹（Bambu Lab）伺服器下載其網路外掛（{0} 系列，與 OrcaSlicer 2.5 使用的相同，約 50 MB），保存到本外掛的資料資料夾。該外掛是拓竹的閉源軟體，連線區域網路裡的 Bambu 印表機需要它。繼續嗎？",
+  "download_consent": "將從拓竹（Bambu Lab）伺服器下載其網路外掛（{0} 系列，與 OrcaSlicer 2.5 使用的相同，約 50–85 MB），保存到本外掛的資料資料夾。該外掛是拓竹的閉源軟體，連線區域網路裡的 Bambu 印表機需要它。繼續嗎？",
   "download_yes": "下載",
   "download_failed": "外掛下載失敗：{0}",
   "cannot_start": "Bambu 網路外掛無法啟動。",

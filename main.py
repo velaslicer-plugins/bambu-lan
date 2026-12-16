@@ -1,5 +1,6 @@
 """Bambu LAN connection: Bambu Lab printers on the local network through Bambu's own network plug-in, the
-same one OrcaSlicer 2.5 loads (series 02.08.04), run in this plugin's bridge process (bridge/bambu-bridge.exe).
+same one OrcaSlicer 2.5 loads (series 02.08.04), run in this plugin's bridge process (bridge/bambu-bridge.exe on Windows,
+bridge/bambu-bridge on macOS).
 
 Read-only: LAN discovery (listening only), connect with IP + access code, the printer's status. The bridge can send the
 printer nothing but the two fixed read requests OrcaSlicer sends after a LAN connect (pushall, get_version). No cloud, no
@@ -47,12 +48,13 @@ def lines_text(texts):
 
 
 def bridge_command(host):
-    """The bridge to run: bridge/bambu-bridge.exe of this package (or the override). None when it is missing."""
+    """The bridge to run: bridge/bambu-bridge.exe (Windows) or bridge/bambu-bridge (macOS) of this package (or the override).
+    None when it is missing or cannot be made executable (a zip extraction may drop the execute bit: it is set again here)."""
     command = _overrides(host).get("bridge_command")
     if isinstance(command, list) and command and all(isinstance(c, str) for c in command):
         return command
-    exe = os.path.join(host.plugin_dir, "bridge", "bambu-bridge.exe")
-    return [exe] if os.path.isfile(exe) else None
+    exe = os.path.join(host.plugin_dir, "bridge", core.bridge_file_name())
+    return [exe] if os.path.isfile(exe) and core.ensure_executable(exe) else None
 
 
 @printer_agent("bambu-lan")
@@ -76,7 +78,7 @@ class BambuLan(PrinterAgent):
         command = bridge_command(host)
         if command is None:
             return {"state": "failed", "title": later("@no_bridge"), "retry": True}
-        appdata = _overrides(host).get("appdata", os.environ.get("APPDATA", ""))
+        appdata = _overrides(host).get("appdata", core.default_appdata())
         own = os.path.join(host.data_dir, OWN_FOLDER)
         probes = core.probe_all(core.candidates(appdata, own), lambda lib: core.probe_version(command, lib))
         usable = next((p for p in probes if p["usable"]), None)
@@ -189,7 +191,7 @@ class BambuLan(PrinterAgent):
         own = os.path.join(host.data_dir, OWN_FOLDER)
         zip_path = os.path.join(host.data_dir, DOWNLOAD_ZIP)
         try:
-            reply = host.http.request("GET", core.query_uri(), headers={"X-BBL-OS-Type": "windows"})
+            reply = host.http.request("GET", core.query_uri(), headers={"X-BBL-OS-Type": core.download_os_type()})
             if not reply.ok:
                 raise Failure(ErrorCode.IoError, host.text("@download_failed", "HTTP %d" % reply.status))
             url, version = core.parse_resource(reply.text)
@@ -199,7 +201,7 @@ class BambuLan(PrinterAgent):
                 raise Failure(ErrorCode.ProtocolMismatch, host.text("@download_failed", host.text("@download_bad_host")))
             if version is not None and core.series(version) != core.LATEST_SERIES:
                 raise Failure(ErrorCode.Unsupported, host.text("@download_failed", host.text("@download_wrong_series", version, core.LATEST_SERIES)))
-            host.download(url, DOWNLOAD_ZIP, {"X-BBL-OS-Type": "windows"})
+            host.download(url, DOWNLOAD_ZIP, {"X-BBL-OS-Type": core.download_os_type()})
             try:
                 library = core.install_download(zip_path, url, own, lambda lib: core.probe_version(command, lib))
             except core.PluginError as ex:

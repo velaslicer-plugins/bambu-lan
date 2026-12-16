@@ -42,8 +42,9 @@ class Temp(unittest.TestCase):
 
 class SeriesTable(unittest.TestCase):
     def test_series_table_matches_orca_250(self):
-        for version, abi in [("02.08.04.60", core.CURRENT), ("02.08.04", core.CURRENT), ("02.03.00.62", core.V0203), ("01.10.01.09", core.LEGACY),
-                             ("01.10.01.01", core.UNSUPPORTED), ("02.09.01.54", core.UNSUPPORTED), ("02.08.01.53", core.UNSUPPORTED), ("", core.UNSUPPORTED)]:
+        for version, abi in [("02.08.04.60", core.CURRENT), ("02.08.04", core.CURRENT), ("02.03.00.62", core.V0203), (core.LEGACY_VERSION, core.LEGACY),
+                             ("01.10.01.01" if core.PLATFORM == core.WINDOWS else "01.10.01.09", core.UNSUPPORTED), ("01.10.01.02", core.UNSUPPORTED),
+                             ("02.09.01.54", core.UNSUPPORTED), ("02.08.01.53", core.UNSUPPORTED), ("", core.UNSUPPORTED)]:
             self.assertEqual(abi, core.abi_for(version), version)
 
     def test_query_is_the_one_orca_builds(self):
@@ -60,7 +61,7 @@ class Locator(Temp):
         write(os.path.join(appdata, "BambuStudio", "plugins", "bambu_networking.dll"))
         own = os.path.join(self.root, "data", "network-plugin")
         write(os.path.join(own, "bambu_networking_02.08.04.dll"))
-        c = core.candidates(appdata, own)
+        c = core.candidates(appdata, own, core.WINDOWS)
         self.assertEqual([core.ORCA, core.ORCA, core.OWN, core.STUDIO], [s for s, _ in c])
         self.assertTrue(c[0][1].endswith("bambu_networking_02.03.00.dll"))   # the configured series first
         self.assertTrue(c[1][1].endswith("bambu_networking_02.08.04.dll"))
@@ -69,16 +70,36 @@ class Locator(Temp):
     def test_probing_stops_at_the_first_usable_copy_and_reports_unusable_ones(self):
         appdata = os.path.join(self.root, "appdata")
         write(os.path.join(appdata, "BambuStudio", "plugins", "bambu_networking.dll"))
-        probes = core.probe_all(core.candidates(appdata, os.path.join(self.root, "own")), lambda lib: ("02.09.01.54", None))
+        probes = core.probe_all(core.candidates(appdata, os.path.join(self.root, "own"), core.WINDOWS), lambda lib: ("02.09.01.54", None))
         self.assertEqual(1, len(probes))
         self.assertFalse(probes[0]["usable"])
         self.assertEqual("02.09.01.54", probes[0]["version"])
         own = os.path.join(self.root, "own")
         write(os.path.join(own, "bambu_networking_02.08.04.dll"))
         seen = []
-        probes = core.probe_all(core.candidates(appdata, own), lambda lib: (seen.append(lib), ("02.08.04.60", None))[1])
+        probes = core.probe_all(core.candidates(appdata, own, core.WINDOWS), lambda lib: (seen.append(lib), ("02.08.04.60", None))[1])
         self.assertEqual(1, len(seen))   # the own copy is usable: Bambu Studio's is never probed
         self.assertEqual(core.OWN, probes[0]["source"])
+
+    def test_macos_names_and_folders_are_orcas(self):
+        appdata = os.path.join(self.root, "Application Support")
+        orca = os.path.join(appdata, "OrcaSlicer", "plugins")
+        write(os.path.join(orca, "libbambu_networking_02.08.04.dylib"))
+        write(os.path.join(orca, "bambu_networking_02.08.04.dll"))   # not a macOS name: ignored
+        write(os.path.join(appdata, "BambuStudio", "plugins", "libbambu_networking.dylib"))
+        own = os.path.join(self.root, "data", "network-plugin")
+        write(os.path.join(own, "libbambu_networking_02.08.04.dylib"))
+        c = core.candidates(appdata, own, core.MACOS)
+        self.assertEqual([core.ORCA, core.OWN, core.STUDIO], [s for s, _ in c])
+        self.assertTrue(c[0][1].endswith("libbambu_networking_02.08.04.dylib"))
+        self.assertEqual("libbambu_networking_02.08.04.dylib", core.versioned_file_name("02.08.04", core.MACOS))
+        self.assertEqual("bambu_networking_02.08.04.dll", core.versioned_file_name("02.08.04", core.WINDOWS))
+        self.assertEqual("macos", core.download_os_type(core.MACOS))
+        self.assertEqual("windows", core.download_os_type(core.WINDOWS))
+        self.assertEqual("bambu-bridge", core.bridge_file_name(core.MACOS))
+        self.assertEqual("bambu-bridge.exe", core.bridge_file_name(core.WINDOWS))
+        self.assertTrue(core.default_appdata(core.MACOS).endswith(os.path.join("Library", "Application Support")))
+        self.assertEqual({core.WINDOWS: "01.10.01.09", core.MACOS: "01.10.01.01"}, core.LEGACY_VERSIONS)
 
 
 class Download(Temp):
@@ -95,7 +116,7 @@ class Download(Temp):
         own = os.path.join(self.root, "data", "network-plugin")
         z = os.path.join(self.root, "dl.zip")
         make_zip(z, ["bambu_networking.dll", "BambuSource.dll", "live555.dll"])
-        library = core.install_download(z, "https://public-cdn.bblmw.com/x.zip", own, lambda lib: ("02.08.04.60", None))
+        library = core.install_download(z, "https://public-cdn.bblmw.com/x.zip", own, lambda lib: ("02.08.04.60", None), core.WINDOWS)
         self.assertEqual(os.path.join(own, "bambu_networking_02.08.04.dll"), library)
         self.assertTrue(os.path.isfile(os.path.join(own, "BambuSource.dll")))
         self.assertFalse(os.path.exists(os.path.join(own, "bambu_networking.dll")))
@@ -105,26 +126,54 @@ class Download(Temp):
         self.assertEqual(core.sha256_of(z), source["zipSha256"])
         self.assertFalse(os.path.exists(own + ".staging"))
 
+    def test_macos_zip_keeps_the_flat_dylibs_and_skips_the_frameworks(self):
+        own = os.path.join(self.root, "data", "network-plugin")
+        z = os.path.join(self.root, "mac.zip")
+        with zipfile.ZipFile(z, "w") as zf:
+            for n in ("libbambu_networking.dylib", "libBambuSource.dylib", "liblive555.dylib", "AgoraCore.framework/",
+                      "AgoraCore.framework/Versions/A/AgoraCore"):
+                zf.writestr(n, "" if n.endswith("/") else "dylib " + n)
+            link = zipfile.ZipInfo("AgoraCore.framework/Versions/Current")
+            link.external_attr = (0o120777 << 16)
+            zf.writestr(link, "A")
+        library = core.install_download(z, "u", own, lambda lib: ("02.08.04.60", None), core.MACOS)
+        self.assertEqual(os.path.join(own, "libbambu_networking_02.08.04.dylib"), library)
+        self.assertEqual(sorted(["libbambu_networking_02.08.04.dylib", "libBambuSource.dylib", "liblive555.dylib", core.SOURCE_FILE]), sorted(os.listdir(own)))
+        for bad_names in (["libbambu_networking.dylib", "evil/../x.dylib"], ["libbambu_networking.dylib", "Other/x.dylib"], ["bambu_networking.dll"]):
+            bad = os.path.join(self.root, "bad.zip")
+            make_zip(bad, bad_names)
+            with self.assertRaises(core.PluginError) as ex:
+                core.install_download(bad, "u", own, lambda lib: ("02.08.04.60", None), core.MACOS)
+            self.assertEqual("protocol", ex.exception.kind)
+        top_link = os.path.join(self.root, "link.zip")
+        with zipfile.ZipFile(top_link, "w") as zf:
+            info = zipfile.ZipInfo("libbambu_networking.dylib")
+            info.external_attr = (0o120777 << 16)
+            zf.writestr(info, "/usr/lib/libSystem.B.dylib")
+        with self.assertRaises(core.PluginError):
+            core.install_download(top_link, "u", own, lambda lib: ("02.08.04.60", None), core.MACOS)
+        self.assertTrue(os.path.isfile(library))   # the earlier good copy stays
+
     def test_nothing_is_kept_when_the_library_is_not_the_series_or_the_zip_is_odd(self):
         own = os.path.join(self.root, "data", "network-plugin")
         z = os.path.join(self.root, "dl.zip")
         make_zip(z, ["bambu_networking.dll"])
         with self.assertRaises(core.PluginError) as wrong:
-            core.install_download(z, "u", own, lambda lib: ("02.09.01.54", None))
+            core.install_download(z, "u", own, lambda lib: ("02.09.01.54", None), core.WINDOWS)
         self.assertEqual("unsupported", wrong.exception.kind)
         self.assertFalse(os.path.exists(own))
         bad = os.path.join(self.root, "bad.zip")
         make_zip(bad, ["../evil.dll", "bambu_networking.dll"])
         with self.assertRaises(core.PluginError) as traversal:
-            core.install_download(bad, "u", own, lambda lib: ("02.08.04.60", None))
+            core.install_download(bad, "u", own, lambda lib: ("02.08.04.60", None), core.WINDOWS)
         self.assertEqual("protocol", traversal.exception.kind)
         self.assertFalse(os.path.exists(own))
         self.assertFalse(os.path.exists(os.path.join(self.root, "data", "evil.dll")))
         self.assertFalse(os.path.exists(own + ".staging"))
         # An earlier good copy stays when the new one does not load.
-        good = core.install_download(z, "u", own, lambda lib: ("02.08.04.60", None))
+        good = core.install_download(z, "u", own, lambda lib: ("02.08.04.60", None), core.WINDOWS)
         with self.assertRaises(core.PluginError):
-            core.install_download(z, "u", own, lambda lib: (None, "load_failed"))
+            core.install_download(z, "u", own, lambda lib: (None, "load_failed"), core.WINDOWS)
         self.assertTrue(os.path.isfile(good))
 
 
@@ -193,6 +242,16 @@ class Status(unittest.TestCase):
         self.assertIsNone(core.parse_ssdp("nonsense"))
 
 
+class ExecuteBit(Temp):
+    @unittest.skipIf(os.name == "nt", "POSIX execute bit")
+    def test_a_bridge_extracted_without_the_execute_bit_gets_it_back(self):
+        exe = os.path.join(self.root, "bambu-bridge")
+        write(exe, "#!/bin/sh\n")
+        os.chmod(exe, 0o644)
+        self.assertTrue(core.ensure_executable(exe))
+        self.assertEqual(0o755, os.stat(exe).st_mode & 0o777)
+
+
 class BridgeProcess(Temp):
     def command(self):
         return [sys.executable, "-I", os.path.join(HERE, "fake_bridge.py"), "--log", os.path.join(self.root, "bridge.log")]
@@ -201,6 +260,7 @@ class BridgeProcess(Temp):
         self.assertEqual(("02.08.04.60", None), core.parse_probe('{"ok":true,"version":"02.08.04.60","abi":"02.08.04"}'))
         self.assertIsNone(core.parse_probe('{"ok":false,"error":"load_failed","win32":126}')[0])
         self.assertIn("Windows error 126", core.parse_probe('{"ok":false,"error":"load_failed","win32":126}')[1])
+        self.assertIn("image not found", core.parse_probe('{"ok":false,"error":"load_failed","dlerror":"dlopen(x): image not found"}')[1])
         lib = os.path.join(self.root, "lib.dll")
         write(lib, "version:02.08.04.60")
         self.assertEqual(("02.08.04.60", None), core.probe_version(self.command(), lib))
@@ -228,10 +288,11 @@ class BridgeProcess(Temp):
             self.assertEqual(["discover", "init", "discover", "shutdown"], f.read().split())
 
 
-REAL_BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "artifacts", "plugin-build", "bambu-lan", "bridge", "bambu-bridge.exe")
+REAL_BRIDGE = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(HERE))), "artifacts", "plugin-build",
+                           "bambu-lan-macos" if core.PLATFORM == core.MACOS else "bambu-lan", "bridge", core.bridge_file_name())
 
 
-@unittest.skipUnless(os.path.isfile(REAL_BRIDGE), "the bridge is built by build-package.ps1")
+@unittest.skipUnless(os.path.isfile(REAL_BRIDGE), "the bridge is built by build-package.ps1 / build-package.sh")
 class RealBridge(Temp):
     def test_refuses_everything_before_init_and_reports_missing_libraries(self):
         version, error = core.probe_version([REAL_BRIDGE], os.path.join(self.root, "missing.dll"))
